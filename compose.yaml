@@ -1,0 +1,70 @@
+x-airflow: &airflow
+  build: .
+  image: local/airflow-weather:2.11.0
+  user: "${AIRFLOW_UID:-50000}:0"
+  environment: &settings
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_WEB_SECRET:-local-weather-development}
+    AIRFLOW__CORE__PARALLELISM: "4"
+    AIRFLOW__WEBSERVER__WORKERS: "2"
+    WEATHER_ALERT_WEBHOOK: ${WEATHER_ALERT_WEBHOOK:-}
+  volumes:
+    - ./dags:/opt/airflow/dags:ro
+    - weather:/opt/airflow/data
+    - logs:/opt/airflow/logs
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - metadata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  airflow-init:
+    <<: *airflow
+    user: "0:0"
+    depends_on:
+      postgres: {condition: service_healthy}
+    environment:
+      <<: *settings
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: admin
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?Set AIRFLOW_ADMIN_PASSWORD in .env}
+    command: ["bash", "-ec", "chown -R ${AIRFLOW_UID:-50000}:0 /opt/airflow/data /opt/airflow/logs && chmod -R g+rwX /opt/airflow/data /opt/airflow/logs"]
+  scheduler:
+    <<: *airflow
+    command: scheduler
+    volumes:
+      - ./dags:/opt/airflow/dags:ro
+      - weather:/opt/airflow/data
+      - logs:/opt/airflow/logs
+      - ./tests:/verify/tests:ro
+      - ./scripts:/verify/scripts:ro
+    depends_on:
+      airflow-init: {condition: service_completed_successfully}
+  webserver:
+    <<: *airflow
+    command: webserver
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      airflow-init: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+volumes:
+  metadata:
+  weather:
+  logs:
